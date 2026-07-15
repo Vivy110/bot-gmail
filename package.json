@@ -1,0 +1,19 @@
+{
+  "name": "bot-gmail",
+  "version": "1.0.0",
+  "description": "Bot Gmail untuk kirim email massal dengan jadwal",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js",
+    "setup": "node setup.js",
+    "vercel-build": "echo build done"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "node-schedule": "^2.1.1",
+    "nodemailer": "^9.0.3"
+  }
+}
