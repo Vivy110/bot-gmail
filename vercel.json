@@ -1,7 +1,7 @@
 {
   "functions": {
-    "api/send.js": {
-      "maxDuration": 30
-    }
+    "api/send.js": { "maxDuration": 30 },
+    "api/config.js": { "maxDuration": 30 },
+    "api/send-now.js": { "maxDuration": 30 }
   }
 }
