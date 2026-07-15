@@ -178,7 +178,7 @@
         <div class="field-label">Penerima</div>
         <div class="field-value" id="infoRecipients">-</div>
       </div>
-      <button class="field-edit" onclick="editField('recipients')">Ubah</button>
+      <button class="field-edit" onclick="editRecipients()">Ubah</button>
     </div>
 
     <div class="field" id="subjectRow">
@@ -187,7 +187,7 @@
         <div class="field-label">Subject</div>
         <div class="field-value" id="infoSubject">-</div>
       </div>
-      <button class="field-edit" onclick="editField('subject')">Ubah</button>
+      <button class="field-edit" onclick="editSubject()">Ubah</button>
     </div>
 
     <div class="field" id="attachmentRow">
@@ -196,7 +196,7 @@
         <div class="field-label">Lampiran</div>
         <div class="field-value" id="infoAttachment">-</div>
       </div>
-      <button class="field-edit" onclick="editField('attachment')">Ubah</button>
+      <button class="field-edit" onclick="editAttachment()">Ubah</button>
     </div>
   </div>
 
@@ -228,6 +228,8 @@
   var API = '/api';
   var isEnabled = false;
   var currentData = {};
+  var _busy = false;
+  var _pollTimer = null;
 
   function toast(msg) {
     var t = document.getElementById('toast');
@@ -239,42 +241,60 @@
 
   function updateUI(d) {
     currentData = d;
+    isEnabled = d.enabled;
     getEl('statusBadge').textContent = d.enabled ? 'Aktif' : 'Nonaktif';
     getEl('statusBadge').className = d.enabled ? 'badge badge-on' : 'badge badge-off';
 
     var btn = getEl('btnToggle');
     btn.textContent = d.enabled ? 'Matikan Bot' : 'Aktifkan Bot';
     btn.className = d.enabled ? 'btn btn-danger' : 'btn btn-success';
+    btn.disabled = false;
 
-    getEl('infoSender').textContent = d.sender || '-';
-    getEl('infoRecipients').textContent = d.recipients || '-';
-    getEl('infoSubject').textContent = d.subject || '-';
-    getEl('infoAttachment').textContent = d.attachment || '-';
+    if (getEl('infoSender')) getEl('infoSender').textContent = d.sender || '-';
+    updateFieldDisplay('recipientsField', 'Penerima', 'infoRecipients', d.recipients || '-');
+    updateFieldDisplay('subjectField', 'Subject', 'infoSubject', d.subject || '-');
+    updateFieldDisplay('attachmentField', 'Lampiran', 'infoAttachment', d.attachment || '-');
     getEl('intervalSelect').value = String(d.interval || 5);
   }
 
-  function loadStatus(retries) {
-    retries = retries || 0;
+  function updateFieldDisplay(fieldId, label, valueId, value) {
+    var el = getEl(fieldId);
+    if (!el) return;
+    if (!getEl(valueId)) {
+      el.innerHTML = '<div class="field-label">' + label + '</div><div class="field-value" id="' + valueId + '">' + escHtml(value) + '</div>';
+    } else {
+      getEl(valueId).textContent = value;
+    }
+  }
+
+  function loadStatus() {
     fetch(API + '/status')
       .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function(d) { isEnabled = d.enabled; updateUI(d); })
-      .catch(function(e) {
-        console.error('Status fail (' + (retries + 1) + '):', e.message);
-        if (retries < 2) setTimeout(function() { loadStatus(retries + 1); }, 1500);
-        else updateUI({ enabled: false, sender: '?', recipients: '?', subject: '?', attachment: '?', interval: 5 });
-      });
+      .then(updateUI)
+      .catch(function(e) { updateUI({ enabled: false, sender: '?', recipients: '?', subject: '?', attachment: '?', interval: 5 }); });
+  }
+
+  function pollUntilReady(check, cb, attempts) {
+    attempts = attempts || 0;
+    if (attempts > 12) { loadStatus(); return; }
+    setTimeout(function() {
+      fetch(API + '/status')
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          if (check(d)) { updateUI(d); cb(); }
+          else pollUntilReady(check, cb, attempts + 1);
+        })
+        .catch(function() { loadStatus(); });
+    }, 3000);
   }
 
   window.toggleBot = function() {
-    if (window._toggling) return;
-    window._toggling = true;
+    if (_busy) return;
+    _busy = true;
     var btn = getEl('btnToggle');
     var newState = !isEnabled;
     btn.textContent = 'Memproses...';
     btn.disabled = true;
-
-    isEnabled = newState;
-    updateUI(Object.assign({}, currentData, { enabled: newState }));
 
     fetch(API + '/config', {
       method: 'POST',
@@ -284,14 +304,18 @@
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.success) {
-        toast(d.message || (newState ? 'Bot diaktifkan' : 'Bot dimatikan'));
-        setTimeout(function() { loadStatus(); }, 3000);
+        toast(d.message + ' - menunggu...');
+        pollUntilReady(
+          function(data) { return data.enabled === newState; },
+          function() { toast(newState ? 'Bot aktif' : 'Bot nonaktif'); _busy = false; }
+        );
       } else {
-        isEnabled = !newState; loadStatus(); toast(d.error || 'Gagal');
+        toast(d.error || 'Gagal');
+        loadStatus();
+        _busy = false;
       }
     })
-    .catch(function(e) { isEnabled = !newState; loadStatus(); toast('Gagal'); })
-    .finally(function() { btn.disabled = false; window._toggling = false; });
+    .catch(function() { toast('Gagal'); loadStatus(); _busy = false; });
   };
 
   window.sendNow = function() {
@@ -305,9 +329,11 @@
         if (d.success) {
           toast('Email terkirim!');
           getEl('lastSent').textContent = 'Terakhir: ' + new Date().toLocaleTimeString('id-ID');
-        } else toast(d.error || d.message || 'Gagal mengirim');
+        } else {
+          toast(d.message || d.error || 'Gagal');
+        }
       })
-      .catch(function(e) { toast('Gagal'); })
+      .catch(function() { toast('Gagal'); })
       .finally(function() { btn.textContent = 'Kirim Sekarang'; btn.disabled = false; });
   };
 
@@ -315,7 +341,6 @@
     var sel = getEl('intervalSelect');
     var v = parseInt(sel.value);
     sel.disabled = true;
-    toast('Mengubah interval...');
 
     fetch(API + '/config', {
       method: 'POST',
@@ -325,78 +350,104 @@
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.success) {
-        getEl('infoInterval').textContent = 'Setiap ' + v + ' jam';
-        toast('Interval ' + v + ' jam');
-      } else toast(d.error || 'Gagal');
+        toast('Interval ' + v + ' jam - menunggu...');
+        pollUntilReady(
+          function(data) { return data.interval === v; },
+          function() { toast('Interval ' + v + ' jam diterapkan'); sel.disabled = false; }
+        );
+      } else {
+        toast(d.error || 'Gagal');
+        loadStatus();
+        sel.disabled = false;
+      }
     })
-    .catch(function(e) { toast('Gagal'); })
-    .finally(function() { sel.disabled = false; });
+    .catch(function() { toast('Gagal'); loadStatus(); sel.disabled = false; });
   };
 
-  // ---- EDIT INLINE ----
-  var editKeys = {
-    recipients: { label: 'Penerima', env: 'recipients', placeholder: 'email1@gmail.com, email2@gmail.com' },
-    subject: { label: 'Subject', env: 'subject', placeholder: 'Judul email...' },
-    attachment: { label: 'Lampiran', env: 'attachmentUrl', placeholder: 'URL file lampiran...', extra: 'attachmentFilename' }
+  function escAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  window.editRecipients = function() {
+    getEl('recipientsField').innerHTML =
+      '<input class="field-input" id="input_recipients" value="' + escAttr(currentData.recipients || '') + '" placeholder="email1@gmail.com, email2@gmail.com">' +
+      '<div class="field-actions"><button class="btn-sm" onclick="cancelRecipients()">Batal</button><button class="btn-sm btn-sm-save" onclick="saveRecipients()">Simpan</button></div>';
+    setTimeout(function() { getEl('input_recipients').focus(); }, 100);
+  };
+  window.cancelRecipients = function() { loadStatus(); };
+  window.saveRecipients = function() {
+    var v = getEl('input_recipients').value.trim();
+    if (!v) return toast('Tidak boleh kosong');
+    // Disable buttons while saving
+    var formEl = getEl('recipientsField');
+    formEl.innerHTML = '<div class="field-label">Penerima</div><div class="field-value">Menyimpan...</div>';
+    fetch(API + '/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipients: v }) })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (d.success) {
+          pollUntilReady(
+            function(data) { return data.recipients === v; },
+            function() { toast('Penerima diperbarui'); }
+          );
+        } else { toast(d.error || 'Gagal'); loadStatus(); }
+      })
+      .catch(function() { toast('Gagal'); loadStatus(); });
   };
 
-  window.editField = function(key) {
-    var cfg = editKeys[key];
-    var row = getEl(key + 'Row');
-    var field = getEl(key + 'Field');
-    var curVal = currentData[cfg.env] || '';
-
-    field.innerHTML =
-      '<input class="field-input" id="input_' + key + '" value="' + escAttr(curVal) + '" placeholder="' + cfg.placeholder + '">' +
-      (key === 'attachment'
-        ? '<div style="margin-top:6px;font-size:0.7rem;color:#888;">Nama file:</div><input class="field-input" id="input_attachmentFilename" value="' + escAttr(currentData.attachment || '') + '" placeholder="CV_Dimas_Prayoga.pdf" style="margin-top:2px">'
-        : '') +
-      '<div class="field-actions"><button class="btn-sm" onclick="cancelEdit(\'' + key + '\')">Batal</button><button class="btn-sm btn-sm-save" onclick="saveEdit(\'' + key + '\')">Simpan</button></div>';
-
-    setTimeout(function() { document.getElementById('input_' + key).focus(); }, 100);
+  window.editSubject = function() {
+    getEl('subjectField').innerHTML =
+      '<input class="field-input" id="input_subject" value="' + escAttr(currentData.subject || '') + '" placeholder="Judul email...">' +
+      '<div class="field-actions"><button class="btn-sm" onclick="cancelSubject()">Batal</button><button class="btn-sm btn-sm-save" onclick="saveSubject()">Simpan</button></div>';
+    setTimeout(function() { getEl('input_subject').focus(); }, 100);
+  };
+  window.cancelSubject = function() { loadStatus(); };
+  window.saveSubject = function() {
+    var v = getEl('input_subject').value.trim();
+    if (!v) return toast('Tidak boleh kosong');
+    getEl('subjectField').innerHTML = '<div class="field-label">Subject</div><div class="field-value">Menyimpan...</div>';
+    fetch(API + '/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: v }) })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (d.success) {
+          pollUntilReady(
+            function(data) { return data.subject === v; },
+            function() { toast('Subject diperbarui'); }
+          );
+        } else { toast(d.error || 'Gagal'); loadStatus(); }
+      })
+      .catch(function() { toast('Gagal'); loadStatus(); });
   };
 
-  window.cancelEdit = function(key) {
-    var field = getEl(key + 'Field');
-    var cfg = editKeys[key];
-    field.innerHTML =
-      '<div class="field-label">' + cfg.label + '</div><div class="field-value" id="info' + capitalize(key) + '"></div>';
-    updateUI(currentData);
+  window.editAttachment = function() {
+    getEl('attachmentField').innerHTML =
+      '<div style="margin-bottom:6px;font-size:0.75rem;color:#888;">URL File</div>' +
+      '<input class="field-input" id="input_attachmentUrl" value="' + escAttr(currentData.attachmentUrl || '') + '" placeholder="https://...">' +
+      '<div style="margin:8px 0 4px;font-size:0.75rem;color:#888;">Nama File</div>' +
+      '<input class="field-input" id="input_attachmentFilename" value="' + escAttr(currentData.attachment || '') + '" placeholder="CV_Dimas_Prayoga.pdf">' +
+      '<div class="field-actions"><button class="btn-sm" onclick="cancelAttachment()">Batal</button><button class="btn-sm btn-sm-save" onclick="saveAttachment()">Simpan</button></div>';
+    setTimeout(function() { getEl('input_attachmentUrl').focus(); }, 100);
   };
-
-  window.saveEdit = function(key) {
-    var cfg = editKeys[key];
-    var input = getEl('input_' + key);
-    var val = input.value.trim();
-    if (!val) return toast('Tidak boleh kosong');
-
-    var body = {};
-    body[cfg.env] = val;
-
-    if (key === 'attachment') {
-      var fInput = getEl('input_attachmentFilename');
-      if (fInput) body.attachmentFilename = fInput.value.trim() || val.split('/').pop();
-    }
-
-    toast('Menyimpan...');
-
+  window.cancelAttachment = function() { loadStatus(); };
+  window.saveAttachment = function() {
+    var url = getEl('input_attachmentUrl').value.trim();
+    var fn = getEl('input_attachmentFilename').value.trim();
+    if (!url) return toast('URL tidak boleh kosong');
+    getEl('attachmentField').innerHTML = '<div class="field-label">Lampiran</div><div class="field-value">Menyimpan...</div>';
     fetch(API + '/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify({ attachmentUrl: url, attachmentFilename: fn || 'attachment' })
     })
     .then(function(r) { return r.json(); })
     .then(function(d) {
       if (d.success) {
-        toast(cfg.label + ' diperbarui');
-        setTimeout(function() { loadStatus(); }, 3000);
-      } else toast(d.error || 'Gagal');
+        pollUntilReady(
+          function(data) { return data.attachmentUrl === url; },
+          function() { toast('Lampiran diperbarui'); }
+        );
+      } else { toast(d.error || 'Gagal'); loadStatus(); }
     })
-    .catch(function() { toast('Gagal'); });
+    .catch(function() { toast('Gagal'); loadStatus(); });
   };
-
-  function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
-  function escAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
   loadStatus();
 })();

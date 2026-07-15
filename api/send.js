@@ -1,24 +1,24 @@
 const nodemailer = require('nodemailer');
+const { fetchEnv, patchEnv } = require('./_vercel');
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST' && req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { GMAIL_USER, GMAIL_APP_PASS, RECIPIENTS, EMAIL_SUBJECT, EMAIL_BODY, EMAIL_BODY_B64, ATTACHMENT_URL, ATTACHMENT_FILENAME, CRON_SECRET, BOT_ENABLED, BOT_INTERVAL_HOURS, LAST_SENT_AT, VERCEL_TOKEN } = process.env;
-
+  const env = await fetchEnv();
   const authHeader = req.headers.authorization || '';
-  if (CRON_SECRET && authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (env.CRON_SECRET && authHeader !== `Bearer ${env.CRON_SECRET}`) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  if (BOT_ENABLED === 'false') {
+  if (env.BOT_ENABLED === 'false') {
     return res.status(200).json({ success: false, message: 'Bot is disabled' });
   }
 
-  const intervalH = parseInt(BOT_INTERVAL_HOURS || '5');
-  if (LAST_SENT_AT) {
-    const last = parseInt(LAST_SENT_AT);
+  const intervalH = parseInt(env.BOT_INTERVAL_HOURS || '5');
+  if (env.LAST_SENT_AT) {
+    const last = parseInt(env.LAST_SENT_AT);
     const elapsed = (Date.now() - last) / 3600000;
     if (elapsed < intervalH) {
       const next = Math.ceil(intervalH - elapsed);
@@ -26,92 +26,61 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  if (!GMAIL_USER || !GMAIL_APP_PASS) {
-    return res.status(500).json({ error: 'Gmail credentials not configured' });
-  }
+  const user = env.GMAIL_USER;
+  const pass = env.GMAIL_APP_PASS;
 
-  if (!RECIPIENTS) {
-    return res.status(500).json({ error: 'No recipients configured' });
+  if (!user || !pass) {
+    return res.status(500).json({ error: 'Gmail credentials not configured' });
   }
 
   const transporter = nodemailer.createTransport({
     service: 'gmail',
-    auth: { user: GMAIL_USER, pass: GMAIL_APP_PASS }
+    auth: { user, pass }
   });
 
-  const recipients = RECIPIENTS.split(',').map(e => e.trim()).filter(e => e);
-  const attachments = [];
+  const recipients = (env.RECIPIENTS || '').split(',').map(e => e.trim()).filter(e => e);
+  if (!recipients.length) {
+    return res.status(500).json({ error: 'No recipients configured' });
+  }
 
-  if (ATTACHMENT_URL) {
+  const attachments = [];
+  if (env.ATTACHMENT_URL) {
     try {
-      const response = await fetch(ATTACHMENT_URL, { signal: AbortSignal.timeout(15000) });
-      if (response.ok) {
-        const buffer = Buffer.from(await response.arrayBuffer());
-        let filename = ATTACHMENT_FILENAME || 'attachment';
-        if (!ATTACHMENT_FILENAME) {
-          try {
-            const u = new URL(ATTACHMENT_URL);
-            const last = u.pathname.split('/').pop();
-            if (last && last.includes('.')) filename = last;
-          } catch (_) {}
-        }
-        attachments.push({ filename, content: buffer });
+      const resp = await fetch(env.ATTACHMENT_URL, { signal: AbortSignal.timeout(15000) });
+      if (resp.ok) {
+        attachments.push({
+          filename: env.ATTACHMENT_FILENAME || 'attachment',
+          content: Buffer.from(await resp.arrayBuffer())
+        });
       }
     } catch (err) {
-      console.error('Failed to fetch attachment:', err.message);
+      console.error('Attachment failed:', err.message);
     }
   }
 
   let body = '';
-  if (EMAIL_BODY_B64) {
-    body = Buffer.from(EMAIL_BODY_B64, 'base64').toString('utf-8');
-  } else if (EMAIL_BODY) {
-    body = EMAIL_BODY.replace(/\\n/g, '\n');
+  if (env.EMAIL_BODY_B64) {
+    body = Buffer.from(env.EMAIL_BODY_B64, 'base64').toString('utf-8');
   }
 
   try {
     const info = await transporter.sendMail({
-      from: GMAIL_USER,
+      from: user,
       to: recipients.join(', '),
-      subject: EMAIL_SUBJECT || '(No Subject)',
+      subject: env.EMAIL_SUBJECT || '',
       text: body,
       attachments
     });
 
-    // Update LAST_SENT_AT via Vercel API
-    if (VERCEL_TOKEN) {
-      try {
-        const listUrl = 'https://api.vercel.com/v9/projects/bot-gmail/env?teamId=vivy110s-projects';
-        const listResp = await fetch(listUrl, { headers: { Authorization: `Bearer ${VERCEL_TOKEN}` } });
-        const listData = await listResp.json();
-        const lsEnv = (listData.envs || []).find(e => e.key === 'LAST_SENT_AT' && e.target.includes('production'));
-        const now = String(Date.now());
+    await patchEnv('LAST_SENT_AT', String(Date.now()));
 
-        if (lsEnv) {
-          await fetch(`https://api.vercel.com/v9/projects/bot-gmail/env/${lsEnv.id}?teamId=vivy110s-projects`, {
-            method: 'PATCH',
-            headers: { Authorization: `Bearer ${VERCEL_TOKEN}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ value: now })
-          });
-        } else {
-          await fetch('https://api.vercel.com/v10/projects/bot-gmail/env?teamId=vivy110s-projects', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${VERCEL_TOKEN}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: 'LAST_SENT_AT', value: now, type: 'plain', target: ['production'] })
-          });
-        }
-      } catch (_) {}
-    }
-
-    console.log(`Email sent to ${recipients.length} recipients. ID: ${info.messageId}`);
     return res.status(200).json({
       success: true,
       message: `Email sent to ${recipients.length} recipients`,
       messageId: info.messageId,
-      recipients: recipients
+      recipients
     });
   } catch (err) {
-    console.error('Send failed:', err.message);
     return res.status(500).json({ success: false, error: err.message });
   }
 };

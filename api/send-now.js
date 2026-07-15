@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { fetchEnv, patchEnv } = require('./_vercel');
 
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -10,26 +11,35 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { GMAIL_USER, GMAIL_APP_PASS, RECIPIENTS, EMAIL_SUBJECT, EMAIL_BODY_B64, ATTACHMENT_URL, ATTACHMENT_FILENAME } = process.env;
+  const env = await fetchEnv();
 
-  if (!GMAIL_USER || !GMAIL_APP_PASS) {
+  if (env.BOT_ENABLED === 'false') {
+    return res.status(200).json({ success: false, message: 'Bot dinonaktifkan. Aktifkan dulu.' });
+  }
+
+  const user = env.GMAIL_USER;
+  const pass = env.GMAIL_APP_PASS;
+
+  if (!user || !pass) {
     return res.status(500).json({ error: 'Gmail credentials not configured' });
   }
 
   const transporter = nodemailer.createTransport({
     service: 'gmail',
-    auth: { user: GMAIL_USER, pass: GMAIL_APP_PASS }
+    auth: { user, pass }
   });
 
-  const recipients = RECIPIENTS.split(',').map(e => e.trim()).filter(e => e);
+  const recipients = (env.RECIPIENTS || '').split(',').map(e => e.trim()).filter(e => e);
   const attachments = [];
 
-  if (ATTACHMENT_URL) {
+  if (env.ATTACHMENT_URL) {
     try {
-      const resp = await fetch(ATTACHMENT_URL, { signal: AbortSignal.timeout(15000) });
+      const resp = await fetch(env.ATTACHMENT_URL, { signal: AbortSignal.timeout(15000) });
       if (resp.ok) {
-        const buffer = Buffer.from(await resp.arrayBuffer());
-        attachments.push({ filename: ATTACHMENT_FILENAME || 'attachment', content: buffer });
+        attachments.push({
+          filename: env.ATTACHMENT_FILENAME || 'attachment',
+          content: Buffer.from(await resp.arrayBuffer())
+        });
       }
     } catch (err) {
       console.error('Attachment failed:', err.message);
@@ -37,18 +47,21 @@ module.exports = async function handler(req, res) {
   }
 
   let body = '';
-  if (EMAIL_BODY_B64) {
-    body = Buffer.from(EMAIL_BODY_B64, 'base64').toString('utf-8');
+  if (env.EMAIL_BODY_B64) {
+    body = Buffer.from(env.EMAIL_BODY_B64, 'base64').toString('utf-8');
   }
 
   try {
     const info = await transporter.sendMail({
-      from: GMAIL_USER,
+      from: user,
       to: recipients.join(', '),
-      subject: EMAIL_SUBJECT,
+      subject: env.EMAIL_SUBJECT || '',
       text: body,
       attachments
     });
+
+    await patchEnv('LAST_SENT_AT', String(Date.now()));
+
     return res.status(200).json({ success: true, messageId: info.messageId, recipients });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });

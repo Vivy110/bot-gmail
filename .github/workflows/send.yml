@@ -11,6 +11,15 @@ jobs:
     steps:
       - name: Trigger email send
         run: |
-          curl -X POST "${{ secrets.VERCEL_API_URL }}" \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+          URL="${{ secrets.VERCEL_API_URL }}"
+          SECRET="${{ secrets.CRON_SECRET }}"
+
+          if [ -z "$URL" ]; then
+            echo "ERROR: VERCEL_API_URL is empty"
+            exit 1
+          fi
+
+          echo "Sending to: $URL"
+          curl -sS -X POST "$URL" \
+            -H "Authorization: Bearer $SECRET" \
             -H "Content-Type: application/json"
